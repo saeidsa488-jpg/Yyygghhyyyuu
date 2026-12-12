@@ -20,7 +20,7 @@ const ADMIN_MAIN_KEYBOARD = {
 
 // ==========================================
 // توابع کمکی نقش‌ها و دسترسی‌ها
-// ==========================================
+// ========================.==================
 function formatChannelId(input) {
   let cid = input.trim();
   if (cid.startsWith("https://t.me/")) {
