@@ -1,3 +1,4 @@
+
 const BOT_TOKEN = "8838593348:AAHXBH62IHUJUuqRW-_yQFhenZRHK9XrtRM";
 const ADMIN_IDS = [7637201721, 6173250212];
 const ROUTER_BOT_USERNAME = "Li_sa_si_bot"; // یوزرنیم ربات واسط شما
@@ -10,17 +11,16 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ADMIN_MAIN_KEYBOARD = {
   keyboard: [
     [{ text: "🗂 مدیریت رسانه‌ها" }, { text: "🔒 مدیریت کانال‌ها" }],
-    [{ text: "👥 مدیریت کاربران" }, { text: "🛡️ تنظیم مدیر" }],
-    [{ text: "👑 تنظیم مالک" }, { text: "⚙️ تنظیمات ربات" }],
-    [{ text: "📘 راهنما" }]
+    [{ text: "👥 مدیریت کاربران" }, { text: "👑 تنظیم مدیر" }],
+    [{ text: "⚙️ تنظیمات ربات" }, { text: "📘 راهنما" }]
   ],
   resize_keyboard: true,
   persistent: true
 };
 
 // ==========================================
-// توابع کمکی نقش‌ها و دسترسی‌ها
-// ========================.==================
+// توابع کمکی
+// ==========================================
 function formatChannelId(input) {
   let cid = input.trim();
   if (cid.startsWith("https://t.me/")) {
@@ -31,55 +31,37 @@ function formatChannelId(input) {
   return cid;
 }
 
-async function getIdList(env, kvKey) {
+async function getDynamicAdmins(env) {
   try {
-    const raw = await env.VIDEOS.get(kvKey);
+    const raw = await env.VIDEOS.get("dynamic_admins");
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? [...new Set(parsed.map(Number).filter(Boolean))] : [];
+    return Array.isArray(parsed) ? parsed.map(Number).filter(Boolean) : [];
   } catch (e) {
     return [];
   }
 }
 
-async function addIdToList(env, kvKey, targetId) {
-  const numId = Number(targetId);
-  if (!Number.isSafeInteger(numId) || numId <= 0) {
-    return { ok: false, reason: "invalid_id" };
-  }
-  const list = await getIdList(env, kvKey);
-  if (list.includes(numId)) {
-    return { ok: true, already: true };
-  }
-  list.push(numId);
-  await env.VIDEOS.put(kvKey, JSON.stringify(list));
+async function isAdminUser(env, userId) {
+  const numId = Number(userId);
+  if (ADMIN_IDS.includes(numId)) return true;
+  const dynAdmins = await getDynamicAdmins(env);
+  return dynAdmins.includes(numId);
+}
+
+async function addDynamicAdmin(env, newAdminId) {
+  const numId = Number(newAdminId);
+  if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: "invalid_id" };
+  if (ADMIN_IDS.includes(numId)) return { ok: true, already: true };
+
+  const dynAdmins = await getDynamicAdmins(env);
+  if (dynAdmins.includes(numId)) return { ok: true, already: true };
+
+  dynAdmins.push(numId);
+  await env.VIDEOS.put("dynamic_admins", JSON.stringify(dynAdmins));
   return { ok: true, already: false };
 }
 
-async function removeIdFromList(env, kvKey, targetId) {
-  const numId = Number(targetId);
-  const list = await getIdList(env, kvKey);
-  const nextList = list.filter((id) => id !== numId);
-  await env.VIDEOS.put(kvKey, JSON.stringify(nextList));
-  return nextList;
-}
-
-// مالک اصلی (ثابت) یا مالک اضافه‌شده در KV
-async function isOwnerUser(env, userId) {
-  const numId = Number(userId);
-  if (ADMIN_IDS.includes(numId)) return true;
-  const owners = await getIdList(env, "dynamic_owners");
-  return owners.includes(numId);
-}
-
-// هر نوع ادمین (مالک اصلی، مالک داینامیک، یا مدیر داینامیک)
-async function isAdminUser(env, userId) {
-  const numId = Number(userId);
-  if (await isOwnerUser(env, numId)) return true;
-  const admins = await getIdList(env, "dynamic_admins");
-  return admins.includes(numId);
-}
-
-async function resolveUserInput(message) {
+async function resolveAdminInput(message) {
   // ۱. بررسی فوروارد پیام (Bot API جدید و قدیمی)
   if (message.forward_origin) {
     if (message.forward_origin.type === "user" && message.forward_origin.sender_user?.id) {
@@ -158,43 +140,6 @@ async function resolveUserInput(message) {
   };
 }
 
-function buildRolePanelPayload(roleType, fixedIds, dynamicIds) {
-  const isOwnerPanel = roleType === "owner";
-  const titleText = isOwnerPanel
-    ? "👑 <b>مدیریت مالک‌ها</b>\nمالک‌ها تمام دسترسی‌ها (از جمله تنظیم مالک و مدیر) را دارند."
-    : "🛡️ <b>مدیریت مدیران</b>\nمدیرها دسترسی مدیریت ربات را دارند اما نمی‌توانند مالک یا مدیر تنظیم کنند.";
-
-  const lines = [];
-  let rowIndex = 1;
-
-  if (isOwnerPanel) {
-    for (const id of fixedIds) {
-      lines.push(`${rowIndex++}. <code>${id}</code> <i>(مالک ثابت)</i>`);
-    }
-  }
-
-  for (const id of dynamicIds) {
-    lines.push(`${rowIndex++}. <code>${id}</code>`);
-  }
-
-  const listBlock = lines.length > 0 ? lines.join("\n") : "<i>هیچ موردی ثبت نشده است.</i>";
-  const addCallback = isOwnerPanel ? "add_owner_prompt" : "add_admin_prompt";
-  const addLabel = isOwnerPanel ? "➕ افزودن مالک جدید" : "➕ افزودن مدیر جدید";
-  const delPrefix = isOwnerPanel ? "del_owner_" : "del_admin_";
-
-  const inline_keyboard = dynamicIds.map((id) => ([
-    { text: `👤 ${id}`, callback_data: `noop_role_${id}` },
-    { text: "🗑 حذف", callback_data: `${delPrefix}${id}` }
-  ]));
-
-  inline_keyboard.push([{ text: addLabel, callback_data: addCallback }]);
-
-  return {
-    text: `${titleText}\n\n📋 <b>لیست ثبت‌شده:</b>\n${listBlock}`,
-    reply_markup: { inline_keyboard }
-  };
-}
-
 async function checkMembership(userId, channels) {
   let notJoined = [];
   for (const ch of channels) {
@@ -262,90 +207,6 @@ export default {
         const msgId = cb.message.message_id;
 
         if (await isAdminUser(env, adminUserId)) {
-          if (cbData.startsWith("noop_role_")) {
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ callback_query_id: cb.id })
-            });
-            return new Response("OK");
-          }
-
-          if (cbData === "add_owner_prompt" || cbData === "add_admin_prompt" || cbData.startsWith("del_owner_") || cbData.startsWith("del_admin_")) {
-            if (!(await isOwnerUser(env, adminUserId))) {
-              await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ callback_query_id: cb.id, text: "⛔ فقط مالک‌ها به این بخش دسترسی دارند.", show_alert: true })
-              });
-              return new Response("OK");
-            }
-          }
-
-          if (cbData === "add_owner_prompt") {
-            await sendForceReply(
-              chatId,
-              "👑 لطفاً <b>آیدی عددی</b>، <b>یوزرنیم (@username)</b> یا <b>یک پیام فورواردشده</b> از کاربر موردنظر برای تنظیم به‌عنوان <b>مالک</b> بفرستید (روی همین پیام ریپلای کنید):"
-            );
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
-            return new Response("OK");
-          }
-
-          if (cbData === "add_admin_prompt") {
-            await sendForceReply(
-              chatId,
-              "🛡️ لطفاً <b>آیدی عددی</b>، <b>یوزرنیم (@username)</b> یا <b>یک پیام فورواردشده</b> از کاربر موردنظر برای تنظیم به‌عنوان <b>مدیر</b> بفرستید (روی همین پیام ریپلای کنید):"
-            );
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
-            return new Response("OK");
-          }
-
-          if (cbData.startsWith("del_owner_")) {
-            const targetId = Number(cbData.replace("del_owner_", ""));
-            const nextOwners = await removeIdFromList(env, "dynamic_owners", targetId);
-            const payload = buildRolePanelPayload("owner", ADMIN_IDS, nextOwners);
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageText`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                chat_id: chatId,
-                message_id: msgId,
-                text: payload.text,
-                parse_mode: "HTML",
-                reply_markup: payload.reply_markup
-              })
-            });
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ callback_query_id: cb.id, text: `🗑 مالک ${targetId} حذف شد` })
-            });
-            return new Response("OK");
-          }
-
-          if (cbData.startsWith("del_admin_")) {
-            const targetId = Number(cbData.replace("del_admin_", ""));
-            const nextAdmins = await removeIdFromList(env, "dynamic_admins", targetId);
-            const payload = buildRolePanelPayload("admin", [], nextAdmins);
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/editMessageText`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                chat_id: chatId,
-                message_id: msgId,
-                text: payload.text,
-                parse_mode: "HTML",
-                reply_markup: payload.reply_markup
-              })
-            });
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ callback_query_id: cb.id, text: `🗑 مدیر ${targetId} حذف شد` })
-            });
-            return new Response("OK");
-          }
-
           if (cbData.startsWith("page_")) {
             const page = parseInt(cbData.replace("page_", ""), 10);
             let indexStr = await env.VIDEOS.get("media_index");
@@ -376,14 +237,14 @@ export default {
                 reply_markup: { inline_keyboard }
               })
             });
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id }) });
             return new Response("OK");
           }
 
           if (cbData.startsWith("gl_")) {
             const key = cbData.replace("gl_", "");
             await sendText(chatId, `🔗 <b>لینک اختصاصی رسانه (واسط):</b>\n\n📌 نام کلید: <code>${key}</code>\n📥 لینک دریافت کاربر:\n<code>https://t.me/${ROUTER_BOT_USERNAME}?start=${key}</code>`);
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id }) });
           }
           else if (cbData.startsWith("del_")) {
             const key = cbData.replace("del_", "");
@@ -409,7 +270,7 @@ export default {
                 }
               })
             });
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id }) });
           }
           else if (cbData.startsWith("cd_")) {
             const key = cbData.replace("cd_", "");
@@ -461,7 +322,7 @@ export default {
                 }
               })
             });
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id, text: "تغییرات ذخیره شد" }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id, text: "تغییرات ذخیره شد" }) });
           }
           else if (cbData.startsWith("skp_")) {
             const fileDataPart = cbData.replace("skp_", "");
@@ -484,30 +345,31 @@ export default {
                 reply_markup: { inline_keyboard: [[{ text: "✅ اتمام آپلود و ثبت نهایی", callback_data: "finish_upload" }]] }
               })
             });
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id }) });
           }
           else if (cbData === "finish_upload") {
             let sessionStr = await env.VIDEOS.get(`session_${chatId}`);
             let session = sessionStr ? JSON.parse(sessionStr) : [];
 
             if (session.length === 0) {
-              await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id, text: "❌ فایلی برای ثبت یافت نشد!", show_alert: true }) });
+              await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id, text: "❌ فایلی برای ثبت یافت نشد!", show_alert: true }) });
               return new Response("OK");
             }
 
             await sendForceReply(chatId, `📥 تعداد <b>${session.length}</b> فایل آماده ثبت است.\n\n🔑 <b>مرحله ۱:</b> لطفاً یک <b>کلید انگلیسی</b> (حداکثر ۵۰ حرف، بدون فاصله) برای این مجموعه بفرستید (روی همین پیام ریپلای کنید):`);
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id }) });
           }
-          else if (["set_username", "add_channel", "rem_channel", "block_usr", "unblock_usr"].includes(cbData)) {
+          else if (["set_username", "add_channel", "rem_channel", "block_usr", "unblock_usr", "add_admin"].includes(cbData)) {
             let prompts = {
               "set_username": "✏️ لطفاً <b>یوزرنیم جدید ربات</b> را بدون @ ارسال کنید (روی همین پیام ریپلای کنید):",
               "add_channel": "➕ لطفاً <b>آیدی یا لینک کانال</b> را برای قفل شدن بفرستید (روی همین پیام ریپلای کنید):",
               "rem_channel": "➖ لطفاً <b>آیدی کانالی</b> که می‌خواهید از قفل خارج شود را بفرستید (روی همین پیام ریپلای کنید):",
               "block_usr": "🚫 لطفاً <b>آیدی عددی کاربری</b> که می‌خواهید مسدود شود را بفرستید (روی همین پیام ریپلای کنید):",
-              "unblock_usr": "🟢 لطفاً <b>آیدی عددی کاربری</b> که می‌خواهید آزاد شود را بفرستید (روی همین پیام ریپلای کنید):"
+              "unblock_usr": "🟢 لطفاً <b>آیدی عددی کاربری</b> که می‌خواهید آزاد شود را بفرستید (روی همین پیام ریپلای کنید):",
+              "add_admin": "👑 لطفاً <b>آیدی عددی</b> یا <b>یوزرنیم (@username)</b> کاربر را بفرستید یا <b>یک پیام از او فوروارد کنید</b> (روی همین پیام ریپلای کنید):"
             };
             await sendForceReply(chatId, prompts[cbData]);
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: cb.id }) });
+            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, { method: "POST", body: JSON.stringify({ callback_query_id: cb.id }) });
           }
         }
         return new Response("OK");
@@ -522,7 +384,6 @@ export default {
       chatId = message.chat.id;
       const userId = message.from.id;
 
-      const isOwner = await isOwnerUser(env, userId);
       const isAdmin = await isAdminUser(env, userId);
 
       const isBlocked = await env.VIDEOS.get(`block_${userId}`);
@@ -550,7 +411,7 @@ export default {
 
       if (isAdmin) {
 
-        const MAIN_MENUS = ["📘 راهنما", "⚙️ تنظیمات ربات", "🗂 مدیریت رسانه‌ها", "🔒 مدیریت کانال‌ها", "👥 مدیریت کاربران", "🛡️ تنظیم مدیر", "👑 تنظیم مالک"];
+        const MAIN_MENUS = ["📘 راهنما", "⚙️ تنظیمات ربات", "🗂 مدیریت رسانه‌ها", "🔒 مدیریت کانال‌ها", "👥 مدیریت کاربران", "👑 تنظیم مدیر"];
         const isMainMenuCommand = MAIN_MENUS.includes(text) || text === "/list" || text === "راهنما" || text === "❌ لغو عملیات" || (text.startsWith("/start") && text.split(" ").length === 1);
 
         if (isMainMenuCommand) {
@@ -565,48 +426,21 @@ export default {
         if (message.reply_to_message && message.reply_to_message.text) {
           const replyText = message.reply_to_message.text;
 
-          if (replyText.includes("تنظیم به‌عنوان <b>مالک</b>")) {
-            if (!isOwner) {
-              await sendText(chatId, "⛔ فقط مالک‌ها می‌توانند مالک جدید تعیین کنند.", ADMIN_MAIN_KEYBOARD);
-              return new Response("OK");
-            }
-            const resolved = await resolveUserInput(message);
+          if (replyText.includes("آیدی عددی") && replyText.includes("فوروارد کنید")) {
+            const resolved = await resolveAdminInput(message);
             if (!resolved.ok) {
               await sendForceReply(chatId, `${resolved.error}\n\nروی همین پیام ریپلای کنید:`);
               return new Response("OK");
             }
-            const added = await addIdToList(env, "dynamic_owners", resolved.userId);
-            if (!added.ok) {
-              await sendForceReply(chatId, "❌ آیدی استخراج‌شده معتبر نیست. مجدد تلاش کنید (روی همین پیام ریپلای کنید):");
-              return new Response("OK");
-            }
-            if (added.already || ADMIN_IDS.includes(Number(resolved.userId))) {
-              await sendText(chatId, `ℹ️ کاربر <code>${resolved.userId}</code> (${resolved.label}) هم‌اکنون جزو مالک‌های ربات است.`, ADMIN_MAIN_KEYBOARD);
-            } else {
-              await sendText(chatId, `👑 ✅ کاربر <code>${resolved.userId}</code> (${resolved.label}) با موفقیت به‌عنوان <b>مالک</b> اضافه شد.`, ADMIN_MAIN_KEYBOARD);
-            }
-            return new Response("OK");
-          }
-
-          if (replyText.includes("تنظیم به‌عنوان <b>مدیر</b>")) {
-            if (!isOwner) {
-              await sendText(chatId, "⛔ فقط مالک‌ها می‌توانند مدیر جدید تعیین کنند.", ADMIN_MAIN_KEYBOARD);
-              return new Response("OK");
-            }
-            const resolved = await resolveUserInput(message);
-            if (!resolved.ok) {
-              await sendForceReply(chatId, `${resolved.error}\n\nروی همین پیام ریپلای کنید:`);
-              return new Response("OK");
-            }
-            const added = await addIdToList(env, "dynamic_admins", resolved.userId);
+            const added = await addDynamicAdmin(env, resolved.userId);
             if (!added.ok) {
               await sendForceReply(chatId, "❌ آیدی استخراج‌شده معتبر نیست. مجدد تلاش کنید (روی همین پیام ریپلای کنید):");
               return new Response("OK");
             }
             if (added.already) {
-              await sendText(chatId, `ℹ️ کاربر <code>${resolved.userId}</code> (${resolved.label}) هم‌اکنون جزو مدیرهای ربات است.`, ADMIN_MAIN_KEYBOARD);
+              await sendText(chatId, `ℹ️ کاربر <code>${resolved.userId}</code> (${resolved.label}) هم‌اکنون جزو مدیران ربات است.`, ADMIN_MAIN_KEYBOARD);
             } else {
-              await sendText(chatId, `🛡️ ✅ کاربر <code>${resolved.userId}</code> (${resolved.label}) با موفقیت به‌عنوان <b>مدیر</b> اضافه شد.`, ADMIN_MAIN_KEYBOARD);
+              await sendText(chatId, `👑 ✅ کاربر <code>${resolved.userId}</code> (${resolved.label}) با موفقیت به لیست مدیران اضافه شد.`, ADMIN_MAIN_KEYBOARD);
             }
             return new Response("OK");
           }
@@ -720,25 +554,18 @@ export default {
           }
         }
 
-        if (text === "👑 تنظیم مالک") {
-          if (!isOwner) {
-            await sendText(chatId, "⛔ دسترسی به بخش تنظیم مالک فقط برای مالک‌های ربات مجاز است.", ADMIN_MAIN_KEYBOARD);
-            return new Response("OK");
-          }
-          const dynOwners = await getIdList(env, "dynamic_owners");
-          const payload = buildRolePanelPayload("owner", ADMIN_IDS, dynOwners);
-          await sendText(chatId, payload.text, payload.reply_markup);
-          return new Response("OK");
-        }
+        if (text === "👑 تنظیم مدیر") {
+          const dynAdmins = await getDynamicAdmins(env);
+          const allAdmins = [...new Set([...ADMIN_IDS, ...dynAdmins])];
+          const listText = allAdmins.length
+            ? allAdmins.map((id, idx) => `${idx + 1}. <code>${id}</code>${ADMIN_IDS.includes(id) ? " (اصلی)" : ""}`).join("\n")
+            : "<i>خالی</i>";
 
-        if (text === "🛡️ تنظیم مدیر") {
-          if (!isOwner) {
-            await sendText(chatId, "⛔ دسترسی به بخش تنظیم مدیر فقط برای مالک‌های ربات مجاز است.", ADMIN_MAIN_KEYBOARD);
-            return new Response("OK");
-          }
-          const dynAdmins = await getIdList(env, "dynamic_admins");
-          const payload = buildRolePanelPayload("admin", [], dynAdmins);
-          await sendText(chatId, payload.text, payload.reply_markup);
+          await sendText(
+            chatId,
+            `👑 <b>بخش تنظیم مدیران</b>\n\n📋 <b>لیست مدیران فعلی:</b>\n${listText}\n\nبرای افزودن مدیر جدید روی دکمه زیر بزنید و آیدی عددی، یوزرنیم یا پیام فورواردشده را بفرستید:`,
+            { inline_keyboard: [[{ text: "➕ افزودن مدیر جدید", callback_data: "add_admin" }]] }
+          );
           return new Response("OK");
         }
 
