@@ -1,0 +1,6 @@
+name = "test"
+main = "index.js"
+compatibility_date = "2026-07-16"
+[[kv_namespaces]]
+binding = "VIDEOS"
+id = "bbb0e05a25004abcb49e8e28431c3233"
